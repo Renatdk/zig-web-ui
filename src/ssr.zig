@@ -4,16 +4,19 @@ const zhtml = @import("zhtml.zig");
 pub const StringRenderer = struct {
     allocator: std.mem.Allocator,
     buffer: std.array_list.Managed(u8),
+    pending_classes: std.array_list.Managed(u8),
     open_start_tag: bool = false,
 
     pub fn init(allocator: std.mem.Allocator) StringRenderer {
         return .{
             .allocator = allocator,
             .buffer = std.array_list.Managed(u8).init(allocator),
+            .pending_classes = std.array_list.Managed(u8).init(allocator),
         };
     }
 
     pub fn deinit(self: *StringRenderer) void {
+        self.pending_classes.deinit();
         self.buffer.deinit();
     }
 
@@ -37,6 +40,10 @@ pub const StringRenderer = struct {
 
     pub fn attr(self: *StringRenderer, name: []const u8, value: []const u8) !void {
         std.debug.assert(self.open_start_tag);
+        if (std.mem.eql(u8, name, "class")) {
+            try self.appendClass(value);
+            return;
+        }
         try self.buffer.append(' ');
         try self.buffer.appendSlice(name);
         try self.buffer.appendSlice("=\"");
@@ -50,7 +57,7 @@ pub const StringRenderer = struct {
 
     pub fn classToggle(self: *StringRenderer, name: []const u8, enabled: bool) !void {
         if (!enabled) return;
-        try self.attr("class", name);
+        try self.appendClass(name);
     }
 
     pub fn event(_: *StringRenderer, _: []const u8, _: anytype) !void {
@@ -91,8 +98,24 @@ pub const StringRenderer = struct {
 
     fn finishStartTag(self: *StringRenderer) !void {
         if (!self.open_start_tag) return;
+        if (self.pending_classes.items.len != 0) {
+            try self.buffer.appendSlice(" class=\"");
+            try writeEscapedAttr(&self.buffer, self.pending_classes.items);
+            try self.buffer.append('"');
+            self.pending_classes.clearRetainingCapacity();
+        }
         try self.buffer.append('>');
         self.open_start_tag = false;
+    }
+
+    fn appendClass(self: *StringRenderer, value: []const u8) !void {
+        std.debug.assert(self.open_start_tag);
+        const trimmed = std.mem.trim(u8, value, " \n\r\t");
+        if (trimmed.len == 0) return;
+        if (self.pending_classes.items.len != 0) {
+            try self.pending_classes.append(' ');
+        }
+        try self.pending_classes.appendSlice(trimmed);
     }
 };
 
@@ -165,6 +188,23 @@ test "string renderer can execute generated-style render functions" {
 
     try Generated.render(&renderer, Props{});
     try std.testing.expectEqualStrings("<button class=\"primary\">7</button>", renderer.html());
+}
+
+test "string renderer merges static and toggled classes" {
+    var renderer = StringRenderer.init(std.testing.allocator);
+    defer renderer.deinit();
+
+    try renderer.open("span");
+    try renderer.attr("class", "pt-4 text-normal font-bold bg-green");
+    try renderer.classToggle("hot", true);
+    try renderer.classToggle("hidden", false);
+    try renderer.text("12");
+    try renderer.close("span");
+
+    try std.testing.expectEqualStrings(
+        "<span class=\"pt-4 text-normal font-bold bg-green hot\">12</span>",
+        renderer.html(),
+    );
 }
 
 test {
