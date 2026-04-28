@@ -1,0 +1,5 @@
+<div class="counter">
+  <button on:click={decrement}>-</button>
+  <span class:hot={isHot}>{count}</span>
+  <button on:click={increment}>+</button>
+</div>
